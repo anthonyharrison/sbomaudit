@@ -3,12 +3,14 @@
 
 import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import dateutil.parser
 import pytz
 import requests
 from lib4package.metadata import Metadata
 from lib4sbom.data.document import SBOMDocument
+from lib4sbom.data.identifier import SBOMIdentifier
 from lib4sbom.license import LicenseScanner
 from packageurl import PackageURL
 from rich import print
@@ -121,12 +123,74 @@ class SBOMaudit:
                 print(f"Unable to retrieve Python data for {name} - {version}. {error}")
         return pypi_version, pypi_date
 
+    def ecosystem_type(self, package_type):
+        # Package URL uses "composer" for packages in the Packagist ecosystem.
+        ecosystem_aliases = {"composer": "php"}
+        return ecosystem_aliases.get(package_type, package_type)
+
     def get_package_info(self, package_name, package_type):
+        package_type = self.ecosystem_type(package_type)
         self.package_metadata = Metadata(package_type, debug=self.debug)
         self.package_metadata.get_package(package_name)
         latest_version = self.package_metadata.get_latest_version()
         latest_date = self.package_metadata.get_latest_release_time()
         return latest_version, latest_date
+
+    def purl_package_name(self, purl):
+        """Return the ecosystem package name represented by a PURL."""
+        namespace = purl.get("namespace")
+        name = purl.get("name")
+        if namespace:
+            separator = ":" if purl.get("type") == "maven" else "/"
+            return f"{namespace}{separator}{name}"
+        return name
+
+    def get_registry_package(self, package_name, package_type):
+        """Return registry metadata and whether the package definitively exists.
+
+        The existence value is None when the ecosystem is unsupported or the
+        registry cannot be checked reliably, so transient service failures are
+        not reported as dependency-confusion findings.
+        """
+        package_metadata = Metadata(self.ecosystem_type(package_type), debug=self.debug)
+        ecosystem = package_metadata.get_ecosystem()
+        if ecosystem is None:
+            return None, None
+
+        encoded_name = quote(package_name, safe="/:@")
+        url = (
+            "https://packages.ecosyste.ms/api/v1/registries/"
+            f"{ecosystem}/packages/{encoded_name}"
+        )
+        headers = {
+            "User-Agent": "sbomaudit (https://github.com/anthonyharrison/sbomaudit)"
+        }
+        try:
+            response = requests.get(url, headers=headers, timeout=10)
+        except requests.RequestException as error:
+            if self.debug:
+                print(f"Unable to check package existence for {package_name}: {error}")
+            return None, None
+
+        if response.status_code == 404:
+            return None, False
+        if response.status_code != 200:
+            return None, None
+
+        try:
+            package_data = response.json()
+        except ValueError:
+            return None, None
+        if "error" in package_data:
+            if package_data["error"] == "not found":
+                return None, False
+            return None, None
+        return package_data, True
+
+    def package_exists(self, package_name, package_type):
+        """Check whether a package exists in its ecosystem registry."""
+        _, exists = self.get_registry_package(package_name, package_type)
+        return exists
 
     def process_file(self, filename, allow):
         # Only process if file exists
@@ -359,7 +423,18 @@ class SBOMaudit:
                     latest_version = None
                     latest_date = None
                     purl_used = False
+                    purl_name = None
+                    purl_lookup_name = None
+                    purl_validation_error = None
+                    purl_exists = None
                     cpe_used = False
+                    purl_corrections = [
+                        property_value
+                        for property_name, property_value in package.get("property", [])
+                        if property_name == "PURL Comments"
+                    ]
+                    if purl_corrections:
+                        purl_validation_error = "; ".join(purl_corrections)
                     if external_refs is not None:
                         for external_ref in external_refs:
                             # Can be two specifications of PACKAGE MANAGER attribute!
@@ -367,35 +442,75 @@ class SBOMaudit:
                                 "PACKAGE-MANAGER",
                                 "PACKAGE_MANAGER",
                             ]:
-                                purl_used = True
-                                try:
-                                    purl = PackageURL.from_string(
-                                        external_ref[2]
-                                    ).to_dict()
-                                    if not self.offline:
-                                        if purl["type"] == "pypi":
-                                            # Python package detected
-                                            (
-                                                latest_version,
-                                                _,
-                                            ) = self.find_latest_version(name)
-                                            _, latest_date = self.find_latest_version(
-                                                name, version=version
+                                if purl_validation_error is None:
+                                    purl_identifier = SBOMIdentifier(external_ref[2])
+                                    if not purl_identifier.validate():
+                                        purl_used = False
+                                        latest_version = None
+                                        latest_date = None
+                                        purl_validation_error = "; ".join(
+                                            purl_identifier.get_errors()
+                                        )
+                                    else:
+                                        purl_used = True
+                                        try:
+                                            purl = PackageURL.from_string(
+                                                external_ref[2]
+                                            ).to_dict()
+                                            purl_name = purl["name"]
+                                            purl_lookup_name = self.purl_package_name(
+                                                purl
                                             )
-                                        else:
-                                            (
-                                                latest_version,
-                                                latest_date,
-                                            ) = self.get_package_info(
-                                                name, purl["type"]
-                                            )
-                                    purl_name = purl["name"]
-                                except ValueError:
-                                    purl_used = False
-                                if self.debug:
-                                    print(
-                                        f"Version check for {name} within {purl['type']} ecosystem. {latest_version} {latest_date}"
-                                    )
+                                            if not self.offline:
+                                                if purl["type"] == "pypi":
+                                                    if self.purl_check:
+                                                        purl_exists = (
+                                                            self.package_exists(
+                                                                purl_lookup_name,
+                                                                purl["type"],
+                                                            )
+                                                        )
+                                                    if purl_exists is not False:
+                                                        # Python package detected
+                                                        (
+                                                            latest_version,
+                                                            _,
+                                                        ) = self.find_latest_version(
+                                                            purl_lookup_name
+                                                        )
+                                                        _, latest_date = (
+                                                            self.find_latest_version(
+                                                                purl_lookup_name,
+                                                                version=version,
+                                                            )
+                                                        )
+                                                else:
+                                                    (
+                                                        registry_package,
+                                                        purl_exists,
+                                                    ) = self.get_registry_package(
+                                                        purl_lookup_name, purl["type"]
+                                                    )
+                                                    if (
+                                                        purl_exists is not False
+                                                        and registry_package is not None
+                                                    ):
+                                                        latest_version = (
+                                                            registry_package.get(
+                                                                "latest_release_number"
+                                                            )
+                                                        )
+                                                        latest_date = registry_package.get(
+                                                            "latest_release_published_at"
+                                                        )
+                                            if self.debug:
+                                                print(
+                                                    f"Version check for {name} within "
+                                                    f"{purl['type']} ecosystem. "
+                                                    f"{latest_version} {latest_date}"
+                                                )
+                                        except ValueError:
+                                            purl_used = False
                             elif external_ref[1] in ["cpe22Type", "cpe23Type"]:
                                 cpe_used = True
 
@@ -486,17 +601,26 @@ class SBOMaudit:
                                 f"CPE name included for package {name}", cpe_used
                             )
                         if self.purl_check:
+                            failure_text = "MISSING or INVALID"
+                            if purl_validation_error is not None:
+                                failure_text = purl_validation_error
                             self._check(
                                 f"PURL included for package {name}",
                                 purl_used,
-                                failure_text="MISSING or INVALID",
+                                failure_text=failure_text,
                             )
                             if purl_used:
                                 # Check name is consistent with package name
                                 self._check(
                                     f"PURL name compatible with package {name}",
-                                    purl_name == name,
+                                    name in [purl_name, purl_lookup_name],
                                 )
+                                if not self.offline and purl_exists is not None:
+                                    self._check(
+                                        f"PURL package exists for package {name}",
+                                        purl_exists,
+                                        failure_text=f"{purl_lookup_name} not found",
+                                    )
                     else:
                         self._check(f"Package name missing for {id}", False)
 
