@@ -153,6 +153,20 @@ class TestPurlAudit(unittest.TestCase):
             get.call_args[0][0],
         )
 
+    def test_custom_repository_purl_does_not_use_default_registry_existence(self):
+        response = FakeResponse(404, {"error": "not found"})
+        with patch("sbomaudit.audit.requests.get", return_value=response):
+            reports = package_reports(
+                "pkg:maven/com.example/internal-lib@1.0"
+                "?repository_url=https:%2F%2Frepo.example.com%2Fmaven",
+                name="internal-lib",
+                offline=False,
+            )
+        state, _ = report_state(
+            reports, "PURL package exists for package internal-lib"
+        )
+        self.assertIsNone(state)
+
     def test_existing_registry_package_passes(self):
         response = FakeResponse(
             200,

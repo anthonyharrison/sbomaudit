@@ -461,9 +461,17 @@ class SBOMaudit:
                                             purl_lookup_name = self.purl_package_name(
                                                 purl
                                             )
+                                            qualifiers = purl.get("qualifiers") or {}
+                                            custom_repository = (
+                                                qualifiers.get("repository_url")
+                                                is not None
+                                            )
                                             if not self.offline:
                                                 if purl["type"] == "pypi":
-                                                    if self.purl_check:
+                                                    if (
+                                                        self.purl_check
+                                                        and not custom_repository
+                                                    ):
                                                         purl_exists = (
                                                             self.package_exists(
                                                                 purl_lookup_name,
@@ -487,12 +495,20 @@ class SBOMaudit:
                                                 else:
                                                     (
                                                         registry_package,
-                                                        purl_exists,
+                                                        registry_exists,
                                                     ) = self.get_registry_package(
                                                         purl_lookup_name, purl["type"]
                                                     )
+                                                    # repository_url can identify a
+                                                    # different repository, so the default
+                                                    # registry cannot disprove existence.
+                                                    purl_exists = (
+                                                        None
+                                                        if custom_repository
+                                                        else registry_exists
+                                                    )
                                                     if (
-                                                        purl_exists is not False
+                                                        registry_exists is not False
                                                         and registry_package is not None
                                                     ):
                                                         latest_version = (
