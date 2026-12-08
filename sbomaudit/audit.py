@@ -478,7 +478,10 @@ class SBOMaudit:
                                                                 purl["type"],
                                                             )
                                                         )
-                                                    if purl_exists is not False:
+                                                    if (
+                                                        not custom_repository
+                                                        and purl_exists is not False
+                                                    ):
                                                         # Python package detected
                                                         (
                                                             latest_version,
@@ -493,15 +496,19 @@ class SBOMaudit:
                                                             )
                                                         )
                                                 else:
-                                                    (
-                                                        registry_package,
-                                                        registry_exists,
-                                                    ) = self.get_registry_package(
-                                                        purl_lookup_name, purl["type"]
-                                                    )
+                                                    registry_package = None
+                                                    registry_exists = None
+                                                    if not custom_repository:
+                                                        (
+                                                            registry_package,
+                                                            registry_exists,
+                                                        ) = self.get_registry_package(
+                                                            purl_lookup_name, purl["type"]
+                                                        )
                                                     # repository_url can identify a
                                                     # different repository, so the default
-                                                    # registry cannot disprove existence.
+                                                    # registry cannot prove or disprove
+                                                    # anything about the package.
                                                     purl_exists = (
                                                         None
                                                         if custom_repository

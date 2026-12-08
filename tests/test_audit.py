@@ -153,9 +153,16 @@ class TestPurlAudit(unittest.TestCase):
             get.call_args[0][0],
         )
 
-    def test_custom_repository_purl_does_not_use_default_registry_existence(self):
-        response = FakeResponse(404, {"error": "not found"})
-        with patch("sbomaudit.audit.requests.get", return_value=response):
+    def test_custom_repository_purl_does_not_use_default_registry(self):
+        response = FakeResponse(
+            200,
+            {
+                "name": "com.example:internal-lib",
+                "latest_release_number": "2.0",
+                "latest_release_published_at": "2024-01-01T00:00:00.000000Z",
+            },
+        )
+        with patch("sbomaudit.audit.requests.get", return_value=response) as get:
             reports = package_reports(
                 "pkg:maven/com.example/internal-lib@1.0"
                 "?repository_url=https:%2F%2Frepo.example.com%2Fmaven",
@@ -166,6 +173,25 @@ class TestPurlAudit(unittest.TestCase):
             reports, "PURL package exists for package internal-lib"
         )
         self.assertIsNone(state)
+        state, _ = report_state(
+            reports, "Using latest version of package internal-lib"
+        )
+        self.assertIsNone(state)
+        self.assertEqual(get.call_count, 0)
+
+    def test_custom_repository_pypi_purl_does_not_use_default_registry(self):
+        with patch("sbomaudit.audit.requests.get") as get:
+            reports = package_reports(
+                "pkg:pypi/internal-lib@1.0"
+                "?repository_url=https:%2F%2Fpypi.example.com%2Fsimple",
+                name="internal-lib",
+                offline=False,
+            )
+        state, _ = report_state(
+            reports, "Using latest version of package internal-lib"
+        )
+        self.assertIsNone(state)
+        self.assertEqual(get.call_count, 0)
 
     def test_existing_registry_package_passes(self):
         response = FakeResponse(
