@@ -170,7 +170,7 @@ The check is only performed if the `--offline` option is not specified.
 
 - Optionally check that the license is not included in the licenses specified in the DENY list
 
-- Check that a [PURL specification](https://github.com/package-url/purl-spec) is provided for the package.
+- Check that a [PURL specification](https://github.com/package-url/purl-spec) is provided for the package and conforms to the rules for its package type. When online, also check that the PURL identifies a package which exists in its ecosystem registry.
 
 - Check that a [CPE specification](https://nvd.nist.gov/products/cpe) is provided for the package.
 
